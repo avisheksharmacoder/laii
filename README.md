@@ -113,6 +113,49 @@ Because only 6 of the 16 layers in `LFM2.5-1.2B` use GQA attention (with `n_head
 
 *For empirical side-by-side benchmarks against `llama.cpp` (21.6x faster cold startup, ~500 MB less RAM), see [docs/BENCHMARKS.md](docs/BENCHMARKS.md).*
 
+### Real-World Footprint: Bare-Minimum Stripped-Down Debian Linux (`2048M` VM)
+
+Measured with `LAII` (`lfm2`) running inside a bare-minimum stripped-down Debian Linux VM (**Debian + LXQt + `xfwm4` + `lfm2`** in `2048M` RAM), **`lfm2` uses ~214.1 MiB total RAM**:
+
+- **`VmRSS` / `VmHWM`: `219,200 kB` (`~214.1 MiB`)** — Total current and peak resident RAM for the whole `lfm2` process.
+- **`RssAnon`: `67,088 kB` (`~65.5 MiB`)** — All of `laii`'s own runtime memory (KV-cache, ShortConv state, scratch arena, tokenizer, buffers).
+- **`RssFile`: `152,112 kB` (`~148.5 MiB`)** — `mmap`'d file-backed pages currently in RAM (the `.gguf` model weight pages touched so far + the tiny `lfm2` binary/shared libs).
+
+*(Note: because `laii` uses `mmap`, `RssFile` only holds the weight pages touched so far — or up to the full `.gguf` size if `--preload` is used — and Linux can cleanly evict/re-read those `RssFile` pages if memory gets tight.)*
+
+Running `free -h` alongside `/proc/$(pgrep -n lfm2)/status` shows the **entire Debian + LXQt + `xfwm4` + `lfm2` stack combined** using just **`474 MiB`** out of `1.9 GiB` (`1.5 GiB` available, **`0 B`** swap touched):
+
+```text
+$ grep -E "Name|VmRSS|VmHWM|RssAnon|RssFile" /proc/$(pgrep -n lfm2)/status
+Name:   lfm2
+VmHWM:    219200 kB
+VmRSS:    219200 kB
+RssAnon:     67088 kB
+RssFile:    152112 kB
+
+$ free -h
+               total        used        free      shared  buff/cache   available
+Mem:           1.9Gi       474Mi       1.2Gi       8.5Mi       455Mi       1.5Gi
+Swap:          582Mi          0B       582Mi
+```
+
+| Metric (`free -h` / `/proc/status`) | Observed Value | What It Represents |
+| :--- | :---: | :--- |
+| **`lfm2` Process Total (`VmRSS` / `VmHWM`)** | **`219,200 kB` (`~214.1 MiB`)** | Total current & peak resident RAM for `lfm2` |
+| **`lfm2` Private Heap/State (`RssAnon`)** | **`67,088 kB` (`~65.5 MiB`)** | KV-cache, ShortConv state, scratch arena, tokenizer, buffers |
+| **`lfm2` File-Backed (`RssFile`)** | **`152,112 kB` (`~148.5 MiB`)** | `mmap`'d `.gguf` pages touched so far + binary/shared libs |
+| **Entire Stack (`Mem` used)** | **`474 MiB` / `1.9 GiB`** | Debian + LXQt + `xfwm4` + `lfm2` combined |
+| **System Headroom (`free` / `available` / `Swap`)** | **`1.2 GiB` / `1.5 GiB` / `0 B`** | Zero swap pressure (`0 B` used of `582 MiB`) |
+
+![LAII lfm2 /proc/status and free -h on minimal Debian Linux](docs/assets/debian-minimal-ram.png)
+
+#### Single-Core Text Decode Efficiency (`LFM2.5-350M Q4_K_M`: `45 tok/s` on 1 Core)
+
+Inside the same stripped-down 2 GB Debian VM, running **`LFM2.5-350M` (`Q4_K_M`)** on **just 1 CPU core** reaches **`45 tok/s` (`~22 ms/token`)** — roughly **8–9x faster than human reading speed**:
+
+* **Sustained Single-Core DRAM Throughput (`~9.85 GB/s`):** `models/LFM2.5-350M-Q4_K_M.gguf` is `229,312,224` bytes (`~218.7 MiB`), so each decoded token streams roughly `~0.219 GB` of weights plus `FP16` KV-cache and `ShortConv` state (`45 tok/s × 0.219 GB/tok ≈ 9.85 GB/s` effective read, dequant, and dot-product throughput from one core).
+* **~76% of Bare-Metal Multi-Core Roofline on 1 Core:** Against bare-metal dual-channel DDR4 (`~18–20 GB/s` platform peak in [docs/BENCHMARKS.md](docs/BENCHMARKS.md#L11), where 3 threads reach `59.2 tok/s`), a single core achieves ~76% of multi-core throughput because `M = 1` decode is memory-bandwidth-bound and avoids thread-pool spin-barrier overhead altogether.
+
 ---
 
 ## Quick Start & Building from Source
